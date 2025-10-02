@@ -1,0 +1,52 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: 'spring-boot-monitor'
+
+rule_files:
+  # - "alerts.yml"
+
+scrape_configs:
+  # Spring Boot Application
+  - job_name: 'spring-boot-app'
+    metrics_path: '/actuator/prometheus'
+    scrape_interval: 5s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['spring-app:8080']
+    metric_relabel_configs:
+      # Renomeia métricas para melhor organização
+      - source_labels: [__name__]
+        regex: 'application_(.+)'
+        target_label: __name__
+        replacement: 'app_${1}'
+
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # JVM metrics específicas
+  - job_name: 'jvm-metrics'
+    metrics_path: '/actuator/prometheus'
+    scrape_interval: 10s
+    static_configs:
+      - targets: ['spring-app:8080']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'jvm_(.+)'
+        target_label: component
+        replacement: 'jvm'
+
+  # Virtual Threads metrics
+  - job_name: 'virtual-threads'
+    metrics_path: '/actuator/prometheus'
+    scrape_interval: 5s
+    static_configs:
+      - targets: ['spring-app:8080']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: '(virtual_threads_.+|threads_.+)'
+        target_label: component
+        replacement: 'threading'
