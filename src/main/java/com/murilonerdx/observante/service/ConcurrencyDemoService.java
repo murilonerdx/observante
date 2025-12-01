@@ -1,26 +1,22 @@
 package com.murilonerdx.observante.service;
 
 import io.micrometer.core.instrument.Counter;
-import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.annotation.Observed;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.StampedLock;
-import java.util.concurrent.Semaphore;
 
 /**
  * Service que demonstra diferentes mecanismos de concorrência e sincronização
- *
- * CORREÇÃO APLICADA: Removido uso de Timer.tag() que não existe
- * Substituído por Timer.builder().tag().register() que é a forma correta
  */
 @Service
 public class ConcurrencyDemoService {
@@ -33,27 +29,76 @@ public class ConcurrencyDemoService {
     private final StampedLock stampedLock = new StampedLock();
     private final Semaphore semaphore = new Semaphore(3, true);
 
-    // Métricas injetadas
-    @Autowired
-    private Counter virtualThreadCounter;
+    private final MeterRegistry meterRegistry;
+    private final Counter virtualThreadCounter;
 
-    @Autowired
-    private Timer lockAcquisitionTimer;
-
-    @Autowired
-    private MeterRegistry meterRegistry;
+    // Pre-registered Timers to avoid allocation overhead on every request
+    private final Timer reentrantTimer;
+    private final Timer reentrantTimeoutTimer;
+    private final Timer reentrantInterruptedTimer;
+    private final Timer readTimer;
+    private final Timer writeTimer;
+    private final Timer optimisticTimer;
+    private final Timer pessimisticTimer;
+    private final Timer semaphoreTimer;
+    private final Timer semaphoreInterruptedTimer;
 
     // Contadores para estatísticas
     private final AtomicLong operationCounter = new AtomicLong(0);
     private final AtomicLong errorCounter = new AtomicLong(0);
     private final AtomicLong timeoutCounter = new AtomicLong(0);
 
-    // Dados compartilhados
-    private volatile String sharedData = "Initial Value - " + System.currentTimeMillis();
+    // Dados compartilhados - Separados por estratégia de Lock para evitar Race Conditions
+    private volatile String sharedDataRW = "Initial RW Value - " + System.currentTimeMillis();
+    private volatile String sharedDataReentrant = "Initial Reentrant Value - " + System.currentTimeMillis();
+    
     private volatile long readOnlyData = System.currentTimeMillis();
 
+    public ConcurrencyDemoService(MeterRegistry meterRegistry, Counter virtualThreadCounter) {
+        this.meterRegistry = meterRegistry;
+        this.virtualThreadCounter = virtualThreadCounter;
+
+        // Initialize Metrics once
+        this.reentrantTimer = Timer.builder("reentrant.lock.acquisition.time")
+                .description("Time to acquire ReentrantLock")
+                .tag("lock.type", "reentrant")
+                .register(meterRegistry);
+        
+        this.reentrantTimeoutTimer = Timer.builder("reentrant.lock.timeout")
+                .tag("result", "timeout")
+                .register(meterRegistry);
+        
+        this.reentrantInterruptedTimer = Timer.builder("reentrant.lock.interrupted")
+                .tag("result", "interrupted")
+                .register(meterRegistry);
+
+        this.readTimer = Timer.builder("readwrite.lock.read.time")
+                .tag("operation", "read")
+                .register(meterRegistry);
+
+        this.writeTimer = Timer.builder("readwrite.lock.write.time")
+                .tag("operation", "write")
+                .register(meterRegistry);
+
+        this.optimisticTimer = Timer.builder("stamped.lock.optimistic.time")
+                .tag("read.type", "optimistic")
+                .register(meterRegistry);
+
+        this.pessimisticTimer = Timer.builder("stamped.lock.pessimistic.time")
+                .tag("read.type", "pessimistic")
+                .register(meterRegistry);
+
+        this.semaphoreTimer = Timer.builder("semaphore.acquisition.time")
+                .tag("resource", "limited")
+                .register(meterRegistry);
+
+        this.semaphoreInterruptedTimer = Timer.builder("semaphore.interrupted")
+                .tag("result", "interrupted")
+                .register(meterRegistry);
+    }
+
     /**
-     * Demonstração de ReentrantLock - CORRIGIDO
+     * Demonstração de ReentrantLock
      */
     @Observed(name = "reentrant.lock.operation", contextualName = "reentrant-lock-demo")
     public String demonstrateReentrantLock(String newValue) {
@@ -62,12 +107,6 @@ public class ConcurrencyDemoService {
 
         logger.info("🔒 Thread {} ({}) tentando adquirir ReentrantLock",
                 threadName, isVirtual ? "Virtual" : "Platform");
-
-        // CORREÇÃO: Criar timer específico com tags
-        Timer reentrantTimer = Timer.builder("reentrant.lock.acquisition.time")
-                .description("Time to acquire ReentrantLock")
-                .tag("lock.type", "reentrant")
-                .register(meterRegistry);
 
         Timer.Sample sample = Timer.start(meterRegistry);
 
@@ -80,8 +119,8 @@ public class ConcurrencyDemoService {
 
                     performSimulatedWork(1500, "ReentrantLock operation");
 
-                    String oldValue = sharedData;
-                    sharedData = String.format("%s - processed by %s at %d",
+                    String oldValue = sharedDataReentrant;
+                    sharedDataReentrant = String.format("%s - processed by %s at %d",
                             newValue, threadName, System.currentTimeMillis());
 
                     operationCounter.incrementAndGet();
@@ -97,20 +136,12 @@ public class ConcurrencyDemoService {
                     logger.info("🔓 Thread {} liberou ReentrantLock", threadName);
                 }
             } else {
-                Timer timeoutTimer = Timer.builder("reentrant.lock.timeout")
-                        .tag("result", "timeout")
-                        .register(meterRegistry);
-                sample.stop(timeoutTimer);
-
+                sample.stop(reentrantTimeoutTimer);
                 timeoutCounter.incrementAndGet();
                 return "Lock acquisition timeout after 3 seconds";
             }
         } catch (InterruptedException e) {
-            Timer interruptedTimer = Timer.builder("reentrant.lock.interrupted")
-                    .tag("result", "interrupted")
-                    .register(meterRegistry);
-            sample.stop(interruptedTimer);
-
+            sample.stop(reentrantInterruptedTimer);
             Thread.currentThread().interrupt();
             errorCounter.incrementAndGet();
             return "Operation was interrupted";
@@ -118,7 +149,7 @@ public class ConcurrencyDemoService {
     }
 
     /**
-     * ReadWriteLock - Leitura - CORRIGIDO
+     * ReadWriteLock - Leitura
      */
     @Observed(name = "read.write.lock.read", contextualName = "read-write-lock-read")
     public String readWithReadWriteLock() {
@@ -126,10 +157,6 @@ public class ConcurrencyDemoService {
         boolean isVirtual = Thread.currentThread().isVirtual();
 
         logger.info("📖 Thread {} ({}) iniciando leitura", threadName, isVirtual ? "Virtual" : "Platform");
-
-        Timer readTimer = Timer.builder("readwrite.lock.read.time")
-                .tag("operation", "read")
-                .register(meterRegistry);
 
         Timer.Sample sample = Timer.start(meterRegistry);
         readWriteLock.readLock().lock();
@@ -141,7 +168,7 @@ public class ConcurrencyDemoService {
 
             operationCounter.incrementAndGet();
             return String.format("Data: '%s' | Read by: %s (%s)",
-                    sharedData, threadName, isVirtual ? "Virtual" : "Platform");
+                    sharedDataRW, threadName, isVirtual ? "Virtual" : "Platform");
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -153,16 +180,12 @@ public class ConcurrencyDemoService {
     }
 
     /**
-     * ReadWriteLock - Escrita - CORRIGIDO
+     * ReadWriteLock - Escrita
      */
     @Observed(name = "read.write.lock.write", contextualName = "read-write-lock-write")
     public void writeWithReadWriteLock(String newValue) {
         String threadName = Thread.currentThread().getName();
         boolean isVirtual = Thread.currentThread().isVirtual();
-
-        Timer writeTimer = Timer.builder("readwrite.lock.write.time")
-                .tag("operation", "write")
-                .register(meterRegistry);
 
         Timer.Sample sample = Timer.start(meterRegistry);
         readWriteLock.writeLock().lock();
@@ -172,7 +195,7 @@ public class ConcurrencyDemoService {
 
             performSimulatedWork(1200, "Write operation");
 
-            sharedData = String.format("%s - written by %s (%s)",
+            sharedDataRW = String.format("%s - written by %s (%s)",
                     newValue, threadName, isVirtual ? "Virtual" : "Platform");
             readOnlyData = System.currentTimeMillis();
 
@@ -187,33 +210,25 @@ public class ConcurrencyDemoService {
     }
 
     /**
-     * StampedLock - CORRIGIDO
+     * StampedLock
      */
     @Observed(name = "stamped.lock.optimistic", contextualName = "stamped-lock-optimistic")
     public String optimisticRead() {
         String threadName = Thread.currentThread().getName();
         boolean isVirtual = Thread.currentThread().isVirtual();
 
-        Timer optimisticTimer = Timer.builder("stamped.lock.optimistic.time")
-                .tag("read.type", "optimistic")
-                .register(meterRegistry);
-
         Timer.Sample sample = Timer.start(meterRegistry);
 
         // Optimistic read
         long stamp = stampedLock.tryOptimisticRead();
-        String data = sharedData;
+        String data = sharedDataRW; // Use RW data for this demo too, safely
         long timestamp = readOnlyData;
 
         if (!stampedLock.validate(stamp)) {
             // Fallback para pessimistic read
-            Timer pessimisticTimer = Timer.builder("stamped.lock.pessimistic.time")
-                    .tag("read.type", "pessimistic")
-                    .register(meterRegistry);
-
             stamp = stampedLock.readLock();
             try {
-                data = sharedData;
+                data = sharedDataRW;
                 timestamp = readOnlyData;
                 sample.stop(pessimisticTimer);
             } finally {
@@ -230,16 +245,12 @@ public class ConcurrencyDemoService {
     }
 
     /**
-     * Semaphore - CORRIGIDO
+     * Semaphore
      */
     @Observed(name = "semaphore.operation", contextualName = "semaphore-demo")
     public String demonstrateSemaphore() {
         String threadName = Thread.currentThread().getName();
         boolean isVirtual = Thread.currentThread().isVirtual();
-
-        Timer semaphoreTimer = Timer.builder("semaphore.acquisition.time")
-                .tag("resource", "limited")
-                .register(meterRegistry);
 
         Timer.Sample sample = Timer.start(meterRegistry);
 
@@ -255,10 +266,7 @@ public class ConcurrencyDemoService {
                     threadName, isVirtual ? "Virtual" : "Platform");
 
         } catch (InterruptedException e) {
-            Timer interruptedTimer = Timer.builder("semaphore.interrupted")
-                    .tag("result", "interrupted")
-                    .register(meterRegistry);
-            sample.stop(interruptedTimer);
+            sample.stop(semaphoreInterruptedTimer);
 
             Thread.currentThread().interrupt();
             errorCounter.incrementAndGet();
@@ -310,7 +318,11 @@ public class ConcurrencyDemoService {
     public long getOperationCount() { return operationCounter.get(); }
     public long getErrorCount() { return errorCounter.get(); }
     public long getTimeoutCount() { return timeoutCounter.get(); }
-    public String getCurrentSharedData() { return sharedData; }
+    
+    // Returns the primary shared data (managed by RW Lock)
+    public String getCurrentSharedData() { return sharedDataRW; }
+    public String getReentrantData() { return sharedDataReentrant; }
+    
     public long getCurrentReadOnlyData() { return readOnlyData; }
     public int getSemaphoreAvailablePermits() { return semaphore.availablePermits(); }
     public int getSemaphoreQueueLength() { return semaphore.getQueueLength(); }
