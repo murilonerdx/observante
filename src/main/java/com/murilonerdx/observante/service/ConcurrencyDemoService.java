@@ -16,24 +16,16 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.StampedLock;
 import java.util.concurrent.Semaphore;
 
-/**
- * Service que demonstra diferentes mecanismos de concorrência e sincronização
- *
- * CORREÇÃO APLICADA: Removido uso de Timer.tag() que não existe
- * Substituído por Timer.builder().tag().register() que é a forma correta
- */
 @Service
 public class ConcurrencyDemoService {
 
     private static final Logger logger = LoggerFactory.getLogger(ConcurrencyDemoService.class);
 
-    // Diferentes tipos de locks para demonstração
     private final ReentrantLock reentrantLock = new ReentrantLock(true);
     private final ReentrantReadWriteLock readWriteLock = new ReentrantReadWriteLock(true);
     private final StampedLock stampedLock = new StampedLock();
     private final Semaphore semaphore = new Semaphore(3, true);
 
-    // Métricas injetadas
     @Autowired
     private Counter virtualThreadCounter;
 
@@ -43,18 +35,13 @@ public class ConcurrencyDemoService {
     @Autowired
     private MeterRegistry meterRegistry;
 
-    // Contadores para estatísticas
     private final AtomicLong operationCounter = new AtomicLong(0);
     private final AtomicLong errorCounter = new AtomicLong(0);
     private final AtomicLong timeoutCounter = new AtomicLong(0);
 
-    // Dados compartilhados
     private volatile String sharedData = "Initial Value - " + System.currentTimeMillis();
     private volatile long readOnlyData = System.currentTimeMillis();
 
-    /**
-     * Demonstração de ReentrantLock - CORRIGIDO
-     */
     @Observed(name = "reentrant.lock.operation", contextualName = "reentrant-lock-demo")
     public String demonstrateReentrantLock(String newValue) {
         String threadName = Thread.currentThread().getName();
@@ -63,7 +50,6 @@ public class ConcurrencyDemoService {
         logger.info("🔒 Thread {} ({}) tentando adquirir ReentrantLock",
                 threadName, isVirtual ? "Virtual" : "Platform");
 
-        // CORREÇÃO: Criar timer específico com tags
         Timer reentrantTimer = Timer.builder("reentrant.lock.acquisition.time")
                 .description("Time to acquire ReentrantLock")
                 .tag("lock.type", "reentrant")
@@ -117,9 +103,6 @@ public class ConcurrencyDemoService {
         }
     }
 
-    /**
-     * ReadWriteLock - Leitura - CORRIGIDO
-     */
     @Observed(name = "read.write.lock.read", contextualName = "read-write-lock-read")
     public String readWithReadWriteLock() {
         String threadName = Thread.currentThread().getName();
@@ -152,9 +135,6 @@ public class ConcurrencyDemoService {
         }
     }
 
-    /**
-     * ReadWriteLock - Escrita - CORRIGIDO
-     */
     @Observed(name = "read.write.lock.write", contextualName = "read-write-lock-write")
     public void writeWithReadWriteLock(String newValue) {
         String threadName = Thread.currentThread().getName();
@@ -186,9 +166,6 @@ public class ConcurrencyDemoService {
         }
     }
 
-    /**
-     * StampedLock - CORRIGIDO
-     */
     @Observed(name = "stamped.lock.optimistic", contextualName = "stamped-lock-optimistic")
     public String optimisticRead() {
         String threadName = Thread.currentThread().getName();
@@ -200,13 +177,11 @@ public class ConcurrencyDemoService {
 
         Timer.Sample sample = Timer.start(meterRegistry);
 
-        // Optimistic read
         long stamp = stampedLock.tryOptimisticRead();
         String data = sharedData;
         long timestamp = readOnlyData;
 
         if (!stampedLock.validate(stamp)) {
-            // Fallback para pessimistic read
             Timer pessimisticTimer = Timer.builder("stamped.lock.pessimistic.time")
                     .tag("read.type", "pessimistic")
                     .register(meterRegistry);
@@ -229,9 +204,6 @@ public class ConcurrencyDemoService {
                 data, threadName, isVirtual ? "Virtual" : "Platform");
     }
 
-    /**
-     * Semaphore - CORRIGIDO
-     */
     @Observed(name = "semaphore.operation", contextualName = "semaphore-demo")
     public String demonstrateSemaphore() {
         String threadName = Thread.currentThread().getName();
@@ -268,12 +240,9 @@ public class ConcurrencyDemoService {
         }
     }
 
-    /**
-     * Synchronized com pinning - MANTIDO PARA DEMONSTRAÇÃO
-     */
     @Deprecated
     @Observed(name = "synchronized.pinning.demo", contextualName = "synchronized-pinning-problem")
-    public synchronized String demonstrateSynchronizedPinning() {
+    public String demonstrateSynchronizedPinning() {
         String threadName = Thread.currentThread().getName();
         boolean isVirtual = Thread.currentThread().isVirtual();
 
@@ -293,9 +262,6 @@ public class ConcurrencyDemoService {
         }
     }
 
-    /**
-     * Simula trabalho
-     */
     private void performSimulatedWork(long durationMs, String operation) throws InterruptedException {
         long endTime = System.currentTimeMillis() + durationMs;
         while (System.currentTimeMillis() < endTime) {
@@ -306,7 +272,6 @@ public class ConcurrencyDemoService {
         }
     }
 
-    // Getters para métricas
     public long getOperationCount() { return operationCounter.get(); }
     public long getErrorCount() { return errorCounter.get(); }
     public long getTimeoutCount() { return timeoutCounter.get(); }
